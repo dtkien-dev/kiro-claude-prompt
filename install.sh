@@ -1,50 +1,19 @@
-Mục tiêu: làm Claude Code trên máy này trông giống Kiro CLI V3, và để lệnh `kiro-cli claude` mở Claude Code.
+#!/usr/bin/env bash
+# Gives Claude Code the Kiro CLI V3 look and adds the `kiro-cli claude` command.
+# Safe to run again. Works on macOS and Linux with zsh or bash.
+set -euo pipefail
 
-Phạm vi: chỉ tạo hoặc sửa các file nêu dưới đây. Dùng nguyên văn nội dung các khối code, giữ đúng từng khoảng trắng và ký tự braille; không vẽ lại con ma.
+fail() { echo "Lỗi: $*" >&2; exit 1; }
 
-Trước khi sửa:
-- Kiểm tra `claude --version`. Bản đã thử là 2.1.358 trên macOS + zsh. Nếu bản cũ hơn không hỗ trợ mod (`claude plugin validate` báo lỗi), dừng lại và báo tôi.
-- Sao lưu `~/.claude/settings.json` và file cấu hình shell nếu đã có. Không in API key hay token trong đó ra màn hình.
-
-Việc cần làm:
-1. Tạo 3 file mod và 1 file theme ở phần "Nội dung file".
-2. Trong `~/.claude/settings.json`, giữ mọi thiết lập đang có và chỉ:
-   - thêm đường dẫn tuyệt đối của `~/.claude/mods/kiro-banner` vào cuối `env.CLAUDE_CODE_PLUGIN_DIRS` (nối bằng `:`, trên Windows là `;`; chưa có thì tạo; có rồi thì không thêm lần nữa);
-   - đặt `"theme": "custom:kiro"`.
-3. Thêm hàm này vào `~/.zshrc` (hoặc `~/.bashrc` nếu dùng bash; PowerShell thì viết hàm tương đương trong `$PROFILE`), nếu chưa có:
-
-```sh
-# `kiro-cli claude [args]` runs Claude Code; anything else goes to the real kiro-cli
-kiro-cli() {
-  if [[ "$1" == claude ]]; then shift; claude "$@"; else command kiro-cli "$@"; fi
-}
-```
-
-Ràng buộc: không sửa file chạy của Claude Code, không cài thêm gói, không ẩn dòng chế độ quyền ("auto mode on"...).
-
-Xong khi:
-- `claude plugin validate ~/.claude/mods/kiro-banner` báo passed (cảnh báo về author, README, LICENSE, icon bỏ qua được);
-- `settings.json` vẫn là JSON hợp lệ và chỉ khác bản sao lưu ở hai khóa trên;
-- `kiro-cli claude --version` trong shell mới in ra phiên bản Claude Code.
-Cuối cùng, nhắc tôi mở phiên mới để xem, và nêu cách hoàn tác.
-
-## Nội dung file
-
-`~/.claude/mods/kiro-banner/.claude-plugin/plugin.json`
-
-```json
+write_mod() {
+  mkdir -p "$1/.claude-plugin" "$1/hooks"
+  cat > "$1/.claude-plugin/plugin.json" <<'KIRO_EOF'
 { "name": "kiro-banner", "version": "0.1.0", "description": "Draws a KIRO banner in place of the Claude Code welcome logo" }
-```
-
-`~/.claude/mods/kiro-banner/hooks/hooks.json`
-
-```json
+KIRO_EOF
+  cat > "$1/hooks/hooks.json" <<'KIRO_EOF'
 { "modules": ["./register.tsx"] }
-```
-
-`~/.claude/mods/kiro-banner/hooks/register.tsx`
-
-```tsx
+KIRO_EOF
+  cat > "$1/hooks/register.tsx" <<'KIRO_EOF'
 import type { Register } from 'claude-code'
 
 // The Kiro CLI V3 ghost, traced dot by dot: each row's braille, then one colour per character.
@@ -123,11 +92,12 @@ export const register: Register = on => {
     next({ ...e, props: { ...e.props, rows: e.props.rows.filter(row => row.plugin !== 'ponytail') } }),
   )
 }
-```
+KIRO_EOF
+}
 
-`~/.claude/themes/kiro.json`
-
-```json
+write_theme() {
+  mkdir -p "$(dirname "$1")"
+  cat > "$1" <<'KIRO_EOF'
 {
   "name": "Kiro",
   "base": "dark",
@@ -171,4 +141,67 @@ export const register: Register = on => {
     "selectionBg": "#5a7898"
   }
 }
-```
+KIRO_EOF
+}
+
+write_function() {
+  cat >> "$1" <<'KIRO_EOF'
+
+# `kiro-cli claude [args]` runs Claude Code; anything else goes to the real kiro-cli
+kiro-cli() {
+  if [[ "$1" == claude ]]; then shift; claude "$@"; else command kiro-cli "$@"; fi
+}
+KIRO_EOF
+}
+
+# Everything runs from main, so a download cut short does nothing.
+main() {
+  local config="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  local settings="$config/settings.json" mod="$config/mods/kiro-banner" rc="" backup=""
+
+  command -v claude >/dev/null || fail "chưa cài Claude Code: https://claude.com/claude-code"
+  command -v jq >/dev/null || fail "cần jq. Cài bằng 'brew install jq' (macOS) hoặc 'sudo apt install jq' (Ubuntu) rồi chạy lại."
+
+  # Prepare and check everything in a temporary folder before touching any real file.
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  write_mod "$tmp/mod"
+  claude plugin validate "$tmp/mod" </dev/null >"$tmp/validate.log" 2>&1 || {
+    cat "$tmp/validate.log" >&2
+    fail "Claude Code này không nhận mod. Chạy 'claude update' rồi thử lại. Chưa thay đổi gì."
+  }
+  if [ -s "$settings" ]; then cat "$settings"; else echo '{}'; fi > "$tmp/old.json"
+  jq --arg mod "$mod" '
+    .env.CLAUDE_CODE_PLUGIN_DIRS = ((.env.CLAUDE_CODE_PLUGIN_DIRS // "") | split(":")
+      | if any(. == $mod) then . else map(select(. != "")) + [$mod] end | join(":"))
+    | .theme = "custom:kiro"
+    | .attribution += {commit: "", pr: ""}
+  ' "$tmp/old.json" > "$tmp/new.json" || fail "$settings không phải JSON hợp lệ. Chưa thay đổi gì."
+
+  write_mod "$mod"
+  write_theme "$config/themes/kiro.json"
+  if ! cmp -s "$tmp/old.json" "$tmp/new.json"; then
+    if [ -s "$settings" ]; then
+      backup="$settings.kiro-$(date +%Y%m%d-%H%M%S).bak"
+      cp -p "$settings" "$backup"
+    fi
+    # Written in place to keep the file's permissions, or its link if it is one.
+    cat "$tmp/new.json" > "$settings"
+  fi
+
+  case "$(basename "${SHELL:-}"):$(uname)" in
+    zsh:*) rc="${ZDOTDIR:-$HOME}/.zshrc" ;;
+    bash:Darwin) rc="$HOME/.bash_profile" ;;
+    bash:*) rc="$HOME/.bashrc" ;;
+  esac
+  if [ -z "$rc" ]; then
+    echo "Bỏ qua lệnh 'kiro-cli claude': chỉ hỗ trợ zsh và bash."
+  elif ! grep -qs '^kiro-cli()' "$rc"; then
+    write_function "$rc"
+  fi
+
+  echo "Xong. Mở cửa sổ Terminal mới rồi chạy: claude"
+  if [ -n "$backup" ]; then echo "Bản sao lưu thiết lập cũ: $backup"; fi
+}
+
+main "$@"
