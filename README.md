@@ -29,6 +29,6 @@ Mở cửa sổ Terminal mới rồi chạy `claude`. Chạy lại lệnh cài n
 
 ## Đã thử
 
-Claude Code 2.1.358 trên macOS. Chưa hỗ trợ Windows, trừ khi dùng WSL.
+Claude Code 2.1.358 trên macOS, Ubuntu 22.04, Ubuntu 24.04 và Fedora 45. Trên Linux mới thử phần cài đặt, chưa xem giao diện. Chưa hỗ trợ Windows; dùng WSL có thể được nhưng chưa thử.
 
 Dự án cá nhân, không chính thức, không liên kết với Kiro hay Anthropic. Tên và hình linh vật Kiro thuộc về chủ sở hữu của chúng.
